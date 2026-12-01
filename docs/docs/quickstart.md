@@ -64,10 +64,11 @@ The tool prints a privacy audit report to the console. Because the noise is rand
 PRIVACY AUDIT REPORT
 ========================================
 Privacy Loss (Epsilon): 2.5000
-Protection Strength:   MODERATE
-Influence Limit:      e^2.50 (12.18x)
+Protection Strength:   MODERATE (this release)
+Influence Limit:      e^2.50 (12.18x, this release)
 Budget Spent:         2.5000 of 10.0000
 Budget Remaining:     7.5000
+Membership Risk:      92.4% at most, from even odds
 Output File:          privatized_counts.csv
 Count Threshold:      5
 ----------------------------------------
@@ -82,8 +83,9 @@ date            | None
 ```
 
 - **Privacy Loss (Epsilon)** is the budget spent by this query.
-- **Protection Strength** is a plain-language reading of epsilon (`MODERATE` here). Raise `--scale` for stronger protection: `--scale 10` spends `0.5` on these five types.
+- **Protection Strength** is a plain-language reading of this release's epsilon (`MODERATE` here). Raise `--scale` for stronger protection: `--scale 10` spends `0.5` on these five types.
 - **Budget Spent** and **Budget Remaining** are what the `quickstart` source has spent and has left of the default ceiling of `10.0`.
+- **Membership Risk** is the most sure an attacker can become that one document is in the counts, after every release charged to the budget. See [Audit Report](audit-report.md).
 - The table shows the private counts, the same values as the CSV. The report never prints raw counts, so it is safe in logs.
 - `date` shows `None` because its privatized count fell below the threshold of 5.
 

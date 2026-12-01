@@ -1621,6 +1621,37 @@ class TestAuditReportFile(TempDirTestCase):
                 self.assertFalse(os.path.exists("out.csv"))
                 self.assertFalse(os.path.exists("audit.json"))
 
+    def test_a_type_with_no_labelled_spans_is_not_evaluated(self):
+        # Philter Scope writes recall 0 for a label it saw only as false positives, and precision 0
+        # for one Philter never detected.
+        stats = {"PERSON": {"true_positives": 0, "false_positives": 4, "false_negatives": 0,
+                            "precision": 0.0, "recall": 0.0},
+                 "SSN": {"true_positives": 0, "false_positives": 0, "false_negatives": 3,
+                         "precision": 0.0, "recall": 0.0}}
+        evaluation = main.load_evaluation(self.write_evaluation(_scope_report(entity_stats=stats)),
+                                          ["ssn", "person"])
+        self.assertEqual(evaluation["types"], {
+            "ssn": {"evaluated": True, "recall": 0.0, "precision": None},
+            "person": {"evaluated": False},
+        })
+        self.assertEqual(evaluation["types_evaluated"], 1)
+
+    def test_an_unwritable_path_stops_the_run_before_any_budget_is_spent(self):
+        for flag, argv in (("--report", ("--report", os.path.join("missing", "audit.json"))),
+                           ("--output", ("--output", os.path.join("missing", "out.csv")))):
+            with self.subTest(flag):
+                code, out, _ = self.release(*argv)
+                self.assertEqual(code, 1)
+                self.assertIn(f"{flag} ", out)
+                self.assertFalse(os.path.exists("privacy_budget.json"))
+
+    def test_printed_strength_is_marked_as_this_release(self):
+        self.assertEqual(self.release()[0], 0)
+        code, out, err = self.release()
+        self.assertEqual(code, 0, err)
+        self.assertIn("Protection Strength:   HIGH (this release)", out)
+        self.assertIn("Budget Spent:         2.0000 of 10.0000", out)
+
 
 if __name__ == "__main__":
     unittest.main()

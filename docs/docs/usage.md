@@ -167,8 +167,8 @@ A human-readable report is printed to the standard output (`stdout`) summarizing
 
 **Key Report Sections:**
 *   **Privacy Loss (Epsilon)**: The specific amount of privacy budget consumed by this particular execution (the number of PII types released divided by `--scale`).
-*   **Protection Strength**: A qualitative assessment of the privacy level (e.g., "HIGH" or "MODERATE").
-*   **Influence Limit**: A mathematical multiplier representing the maximum change one document can have on the output probability.
+*   **Protection Strength**: A qualitative assessment of this release's privacy loss (e.g., "HIGH" or "MODERATE"). It does not cover earlier releases charged to the same budget; Budget Spent and Membership Risk do.
+*   **Influence Limit**: A mathematical multiplier representing the maximum change one document can have on the output probability in this release.
 *   **Budget Spent** and **Budget Remaining**: What the source has spent and has left against `--budget-ceiling` after this release. With `--philter-url`, they are for the day from `--from` to `--to` that has spent the most, which the report names.
 *   **Membership Risk**: The most sure an attacker can become that one document is in the counts, starting from even odds, after every release charged to that budget. See [Audit Report](audit-report.md).
 *   **Policy Evaluation**: With `--evaluation`, how many of the released types the evaluation covered, and a recall column in the table.

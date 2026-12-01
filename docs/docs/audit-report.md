@@ -36,6 +36,9 @@ It is computed for the epsilon the budget has spent, not just this release, beca
 | 1 | 73.1% |
 | 2 | 88.1% |
 | 5 | 99.3% |
+| 10 (the default `--budget-ceiling`) | 99.995% |
+
+This is a worst-case bound: it holds even against an attacker who knows every other document and picks the output that best tells the two cases apart. It is not an estimate of how likely a real attack is to succeed, but near the default ceiling the bound no longer limits much. Choose `--budget-ceiling` with the membership risk it allows in mind.
 
 The bound is per document. A person who appears in three documents can be up to three times as exposed, so read the risk for `3 × ε` for them.
 
@@ -45,7 +48,7 @@ Philter only counts what its policy detects, so a type with low recall is underc
 
 - `evaluated_at` and `documents`: when the evaluation ran and how many documents it scored.
 - `policy_sha256`: a SHA-256 of the evaluated policy, as compact JSON with sorted keys.
-- `types`: for each released type, `recall` and `precision`, or `"evaluated": false` if the evaluation had no entity for it. Names match without regard to case, `_`, or `-`, so `EMAIL_ADDRESS` matches `email-address`. Types named differently in the two tools show as not evaluated (philterd/philter-scope#18).
+- `types`: for each released type, `recall` and `precision`, or `"evaluated": false` if the evaluation had no labelled spans for it. A type that Philter Scope saw only as false positives has no recall, so it is not evaluated, and a type Philter never detected has a `precision` of `null`. Names match without regard to case, `_`, or `-`, so `EMAIL_ADDRESS` matches `email-address`. Types named differently in the two tools show as not evaluated (philterd/philter-scope#18).
 - `types_evaluated`, `types_released`, and `coverage`, the share of released types that were evaluated.
 
 Philter's counts don't record which policy produced them, so the tool can't check that the evaluated policy is the one that ran. To compare, hash the deployed policy the same way:

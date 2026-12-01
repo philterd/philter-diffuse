@@ -20,7 +20,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - `--report PATH` writes the audit report as JSON: epsilon, the scale and number of types, the budget spent with this release and what remains, a membership risk, the threshold, and the privatized counts that are in the CSV. Like standard output, it holds no raw counts. ([#7](https://github.com/philterd/philter-diffuse/issues/7))
 - The membership risk is `e^ε / (1 + e^ε)` for the epsilon the source, or with `--philter-url` the busiest day in the window, has spent: the most sure an attacker who started at even odds can become that one document is in the counts. The printed report shows it after the budget.
-- `--evaluation PATH` reads a Philter Scope `report.json` and adds when the evaluation ran, how many documents it scored, a SHA-256 of the policy it evaluated, and the recall and precision of each released type. A released type the evaluation didn't cover is marked as not evaluated. A file that isn't a Philter Scope report stops the run before any budget is spent.
+- `--evaluation PATH` reads a Philter Scope `report.json` and adds when the evaluation ran, how many documents it scored, a SHA-256 of the policy it evaluated, and the recall and precision of each released type. A released type the evaluation has no labelled spans for is marked as not evaluated, and a type Philter never detected has no precision. A file that isn't a Philter Scope report stops the run before any budget is spent.
+- The printed report marks Protection Strength and Influence Limit as covering this release only, since Budget Spent and Membership Risk cover every release charged to the budget.
+- An `--output` or `--report` path that can't be written stops the run before any budget is spent.
 
 ## 0.1.0 - 2026-11-04
 

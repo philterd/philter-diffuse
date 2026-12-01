@@ -549,13 +549,7 @@ class PhilterDiffuse:
             writer = csv.writer(csvfile)
             writer.writerow(['PII Type', 'Private Count'])
             for key, value in private_counts.items():
-                # Ensure counts don't display as negative
-                safe_count = max(0, value)
-                
-                # Apply threshold
-                display_count = "None" if safe_count < threshold else safe_count
-                
-                writer.writerow([key, display_count])
+                writer.writerow([key, _displayed_count(value, threshold)])
 
     def privatize_counts(self, raw_counts, scale=2.0, budget_ceiling=10.0, window=None):
         """
@@ -607,8 +601,10 @@ class PhilterDiffuse:
         print("PRIVACY AUDIT REPORT")
         print("="*40)
         print(f"Privacy Loss (Epsilon): {epsilon:.4f}")
-        print(f"Protection Strength:   {self._interpret_epsilon(epsilon)}")
-        print(f"Influence Limit:      e^{epsilon:.2f} ({math.exp(epsilon):.2f}x)")
+        # Both describe this release alone. The budget and membership risk below cover every release
+        # charged to the same budget.
+        print(f"Protection Strength:   {self._interpret_epsilon(epsilon)} (this release)")
+        print(f"Influence Limit:      e^{epsilon:.2f} ({math.exp(epsilon):.2f}x, this release)")
         if spent is not None and budget_ceiling is not None:
             on_day = f" on {day}" if day else ""
             print(f"Budget Spent:         {spent:.4f} of {budget_ceiling:.4f}{on_day}"
@@ -706,8 +702,19 @@ def load_evaluation(file_path, pii_types):
     for entity, stat in (stats or {}).items():
         if not isinstance(stat, dict):
             raise ValueError(f"The entity_stats entry for {entity} in {file_path} must be an object.")
-        measured[_entity_key(entity)] = {"recall": _rate(stat.get("recall"), entity, "recall", file_path),
-                                         "precision": _rate(stat.get("precision"), entity, "precision", file_path)}
+        rates = {"recall": _rate(stat.get("recall"), entity, "recall", file_path),
+                 "precision": _rate(stat.get("precision"), entity, "precision", file_path)}
+        # Philter Scope writes 0 for a rate it had nothing to divide by. A type with no labelled
+        # spans (only false positives) has no recall, so it was not evaluated, and a type Philter
+        # never detected has no precision.
+        tp, fp, fn = (stat.get(field) for field in ("true_positives", "false_positives", "false_negatives"))
+        if all(isinstance(n, int) and not isinstance(n, bool) for n in (tp, fp, fn)):
+            if tp + fn == 0:
+                measured.pop(_entity_key(entity), None)
+                continue
+            if tp + fp == 0:
+                rates["precision"] = None
+        measured[_entity_key(entity)] = rates
 
     types = {}
     for pii_type in pii_types:
@@ -770,6 +777,14 @@ def build_audit_report(engine, private, epsilon, scale, budget_ceiling, threshol
                             "day": day}
         report["risk"] = {"epsilon": spent, "membership_risk": membership_risk(spent)}
     return report
+
+
+def _check_writable(file_path, flag):
+    """Raises ValueError if file_path can't be written, so a run can stop before it spends budget."""
+    directory = os.path.dirname(os.path.abspath(file_path))
+    target = file_path if os.path.exists(file_path) else directory
+    if os.path.isdir(file_path) or not os.path.isdir(directory) or not os.access(target, os.W_OK):
+        raise ValueError(f"{flag} {file_path} cannot be written. Nothing was released or charged.")
 
 
 def write_audit_report(report, file_path):
@@ -983,8 +998,11 @@ def main(argv=None):
             # A count, not names: this output may be kept where the names would disclose something.
             print(f"WARNING: {left_out} PII type(s) in the source are not in --pii-types and were left out of this release.", file=sys.stderr)
 
-        # Read before anything is charged, so a bad file costs no budget.
+        # Read and checked before anything is charged, so a bad file or path costs no budget.
         evaluation = load_evaluation(args.evaluation, args.pii_types) if args.evaluation else None
+        _check_writable(args.output, "--output")
+        if args.report:
+            _check_writable(args.report, "--report")
 
         # 2. Privatize
         window = (args.date_from, args.date_to) if args.philter_url else None

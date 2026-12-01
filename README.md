@@ -20,6 +20,13 @@ Philter Diffuse is early-access software at version `0.1.0`. The differential-pr
 pip install -r requirements.txt
 ```
 
+To run the tests, also install `pytest` and `mongomock`:
+
+```bash
+pip install pytest mongomock
+python -m pytest test_main.py
+```
+
 ## Usage
 
 Every run names the PII types to release with `--pii-types`. Choose the list before looking at the counts, from your redaction policy or from what your report needs. The output has exactly those rows whether or not the data holds each type, so it does not reveal which types are present. Each type costs `1 / scale` of epsilon.
