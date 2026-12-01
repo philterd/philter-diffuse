@@ -75,7 +75,7 @@ Every run names the PII types to release with `--pii-types`. Choose the list bef
 
 Philter Diffuse tracks the total epsilon spent per source in a persistent store. When using MongoDB, it is stored in the `privacy_metadata` collection. Otherwise (JSON input, or reading counts through Philter's API), it is stored in `~/.philter-diffuse/privacy_budget.json`, or the file named by `--budget-file` or the `PHILTER_DIFFUSE_BUDGET_FILE` environment variable. JSON input is tracked under its `--source` name, so a renamed or copied file keeps its budget.
 
-With `--philter-url`, the budget is kept per UTC day: a release is charged to every day from `--from` to `--to`, and `--budget-ceiling` applies to each day, so reports over separate periods each have the full ceiling. See [Privacy Budget Management](https://philterd.github.io/philter-diffuse/privacy-budget/).
+With `--philter-url`, the budget is kept per context and UTC day: a release is charged to every day from `--from` to `--to`, for its `--context` or without one for every context, and `--budget-ceiling` applies to each context and day, so reports over separate periods or for separate contexts each have the full ceiling. See [Privacy Budget Management](https://philterd.github.io/philter-diffuse/privacy-budget/).
 
 If a release would pass the `--budget-ceiling`, the tool exits with an error (exit code `1`), writes no output, leaves any existing `--output` file unchanged, and spends no budget.
 
@@ -94,12 +94,12 @@ Each release adds an entry to a release log next to the budget, `privacy_budget.
 | `--scale` | Scale for Laplace noise (higher = more privacy). | Optional | `2.0` |
 | `--output` | Path to write the privatized PII counts to a CSV file. | **Required** for a release | None |
 | `--threshold` | Counts below this threshold will be output as `None`. | Optional | `0` |
-| `--budget-ceiling` | The maximum total epsilon allowed per source, and with `--philter-url` per UTC day. | Optional | `10.0` |
+| `--budget-ceiling` | The maximum total epsilon allowed per source, and with `--philter-url` per context and UTC day. | Optional | `10.0` |
 | `--budget-file` | Where to keep the privacy budget, for sources other than MongoDB. | Optional | `PHILTER_DIFFUSE_BUDGET_FILE`, then `~/.philter-diffuse/privacy_budget.json` |
 | `--budget-warning-share` | Print a warning on standard error when a release leaves its source, or with `--philter-url` a day, past this share of `--budget-ceiling`, from 0 to 1. | Optional | `0.8` |
 | `--budget-status` | Print the epsilon spent and remaining for each source in the budget file, or with `--mongo-uri` in MongoDB, against `--budget-ceiling`, and exit. Needs no `--pii-types` or `--output`, reads no counts, and spends nothing. | Optional | off |
 | `--aggregates` | Read [Philter's](https://www.github.com/philterd/philter) aggregated, document-presence PII counts (summing the count buckets that Philter records per user's `(context, day)`) instead of counting documents per field. With `--philter-url` they are read through Philter's API; otherwise from the `pii_count_aggregates` collection in MongoDB (deprecated). | Optional | off |
-| `--context` | When using `--aggregates`, restrict to Philter contexts of this name. Through Philter's API, contexts of that name belong to the API key's user unless Philter's `ADMIN_CROSS_USER_ACCESS_ENABLED` is on, when they include every user's. | Optional | all contexts |
+| `--context` | When using `--aggregates`, restrict to Philter contexts of this name. Through Philter's API, contexts of that name belong to the API key's user unless Philter's `ADMIN_CROSS_USER_ACCESS_ENABLED` is on, when they include every user's. With `--philter-url`, the release is charged to that context's budget alone. | Optional | all contexts |
 | `--philter-url` | Read the aggregates through Philter's API (Philter 4.0 or later) at this URL, such as `https://localhost:8080`. Implies `--aggregates`. The API key is read from the `PHILTER_API_KEY` environment variable. | Optional | None |
 | `--philter-ca-cert` | With `--philter-url`, a PEM file holding a certificate to trust in addition to the system's certificate authorities, such as Philter's self-signed certificate. | Optional | None |
 | `--from` | With `--philter-url`, read only counts for this UTC day (`YYYY-MM-DD`) or later. The release is charged to the privacy budget of every day from `--from` to `--to`. | With `--philter-url` | None |
