@@ -64,6 +64,9 @@ RELEASE_LOG_COLLECTION = "privacy_releases"
 # The last day a YYYY-MM-DD date can name.
 LAST_DAY = date.max.isoformat()
 
+# What Java's String.trim removes from the ends of a context name, as Philter does before filtering on it.
+JAVA_TRIMMED = "".join(chr(c) for c in range(0x21))
+
 
 class PhilterApiError(Exception):
     """
@@ -181,6 +184,9 @@ class PhilterClient:
                 if key in seen:
                     continue
                 seen.add(key)
+                if context is not None and entry.get("context") != context:
+                    # The release is charged to this context alone, so another context's counts must not be in it.
+                    raise PhilterApiError(f"{self.base_url}/api/pii-counts returned counts for a context other than \"{context}\". Check that --philter-url points at Philter 4.0 or later.")
                 for pii_type, count in (entry.get("counts") or {}).items():
                     totals[pii_type] = totals.get(pii_type, 0) + int(count)
             offset += len(entries)
@@ -251,36 +257,65 @@ def _daily_ledger(entry):
     return {"spent_on_every_day": entry, "releases": []}
 
 
-def _busiest_day(ledger, first_day, last_day):
+def _charged_to(ledger, context):
     """
-    Returns the day from first_day to last_day, both inclusive, with the most epsilon spent, and that
-    amount. What a day has spent only rises on the first day of a release's window, so those days and
-    first_day are the only ones to check. Days are YYYY-MM-DD, so they compare as strings.
+    The releases charged to a context: its own, and those with no context, which read every context.
+    context None stands for any context with no release of its own.
     """
+    return [release for release in ledger["releases"] if release.get("context") in (None, context)]
+
+
+def _contexts(ledger):
+    """The contexts with a release of their own, sorted."""
+    return sorted({release["context"] for release in ledger["releases"] if release.get("context") is not None})
+
+
+def _busiest_day_of(ledger, first_day, last_day, context):
+    """
+    Returns the day from first_day to last_day, both inclusive, on which the context has spent the most
+    epsilon, and that amount. What a day has spent only rises on the first day of a release's window, so
+    those days and first_day are the only ones to check. Days are YYYY-MM-DD, so they compare as strings.
+    """
+    releases = _charged_to(ledger, context)
+
     def spent_on(day):
         return ledger["spent_on_every_day"] + sum(
-            release["epsilon"] for release in ledger["releases"] if release["from"] <= day <= release["to"])
+            release["epsilon"] for release in releases if release["from"] <= day <= release["to"])
 
-    days = [first_day] + sorted(release["from"] for release in ledger["releases"]
-                                if first_day < release["from"] <= last_day)
+    days = [first_day] + sorted(release["from"] for release in releases if first_day < release["from"] <= last_day)
     return max(((day, spent_on(day)) for day in days), key=lambda day_spent: day_spent[1])
 
 
-def _spent_by_day(ledger):
+def _busiest_day(ledger, first_day, last_day, context=None):
     """
-    Returns (first_day, last_day, spent) for each run of days that has spent more than the amount
-    spent on every day, in order. What a day has spent changes only on the first day of a release's window and on the day
-    after its last, so the days between two of those have all spent the same.
+    Returns (day, spent, context) for the day from first_day to last_day, both inclusive, with the most
+    epsilon spent. Philter records each redaction under one context and one day, so a release is charged
+    to the days in its window for the context it reads, and a release with no context to every context.
+    With context, the day is that context's. Without it, it is the busiest of any context, and context is
+    None when no context has spent more on it than one with no release of its own.
+    """
+    names = [context] if context is not None else [None] + _contexts(ledger)
+    return max((_busiest_day_of(ledger, first_day, last_day, name) + (name,) for name in names),
+               key=lambda found: found[1])
+
+
+def _spent_by_day(ledger, context=None):
+    """
+    Returns (first_day, last_day, spent) for each run of days on which the context has spent more than
+    the amount spent on every day, in order. context None stands for any context with no release of its
+    own. What a day has spent changes only on the first day of a release's window and on the day after
+    its last, so the days between two of those have all spent the same.
     """
     def shift(day, days):
         return (date.fromisoformat(day) + timedelta(days=days)).isoformat()
 
-    starts = sorted({release["from"] for release in ledger["releases"]}
-                    | {shift(release["to"], 1) for release in ledger["releases"] if release["to"] < LAST_DAY})
+    releases = _charged_to(ledger, context)
+    starts = sorted({release["from"] for release in releases}
+                    | {shift(release["to"], 1) for release in releases if release["to"] < LAST_DAY})
     runs = []
     for i, start in enumerate(starts):
         end = shift(starts[i + 1], -1) if i + 1 < len(starts) else LAST_DAY
-        spent = _busiest_day(ledger, start, start)[1]
+        spent = _busiest_day_of(ledger, start, start, context)[1]
         if runs and math.isclose(runs[-1][2], spent, abs_tol=1e-12):
             runs[-1] = (runs[-1][0], end, runs[-1][2])
         else:
@@ -343,8 +378,8 @@ class PhilterDiffuse:
             # privacy_budget.releases.jsonl.
             self.release_log = f"{os.path.splitext(self.budget_file)[0]}.releases.jsonl"
         self.sensitivity = 1  # How much one document can change any one count
-        # (spent, day) after the last release: the epsilon the source has spent, or with a window the
-        # epsilon spent on the window's busiest day, which is then named.
+        # (spent, day, context) after the last release: the epsilon the source has spent, or with a window
+        # the epsilon spent on the window's busiest day, which is then named, with its context if it has one.
         self.spent_after_release = None
 
     def _get_spent_epsilon(self):
@@ -359,11 +394,18 @@ class PhilterDiffuse:
     def budget_status(self, budget_ceiling):
         """
         Returns the lines --budget-status prints: the spent and remaining epsilon of every source in
-        the budget store, per UTC day for a source kept by day. It only reads: nothing is created,
-        locked, or changed, and no counts are read.
+        the budget store, per UTC day for a source kept by day, and per context when a release named
+        one. It only reads: nothing is created, locked, or changed, and no counts are read.
         """
         def amounts(spent):
             return f"spent {spent:g}, remaining {max(0.0, budget_ceiling - spent):g}"
+
+        def days(ledger, context, indent):
+            lines = []
+            for first_day, last_day, spent in _spent_by_day(ledger, context):
+                run = first_day if first_day == last_day else f"{first_day} to {last_day}"
+                lines.append(f"{indent}{run}: {amounts(spent)}")
+            return lines + [f"{indent}every other day: {amounts(ledger['spent_on_every_day'])}"]
 
         if self.client:
             # The database name only: the URI can hold a password.
@@ -384,10 +426,15 @@ class PhilterDiffuse:
                 continue
             ledger = _daily_ledger(entry)
             lines.append(f"{source}, per UTC day:")
-            for first_day, last_day, spent in _spent_by_day(ledger):
-                days = first_day if first_day == last_day else f"{first_day} to {last_day}"
-                lines.append(f"  {days}: {amounts(spent)}")
-            lines.append(f"  every other day: {amounts(ledger['spent_on_every_day'])}")
+            contexts = _contexts(ledger)
+            if not contexts:
+                lines += days(ledger, None, "  ")
+                continue
+            for context in contexts:
+                lines.append(f"  context \"{context}\":")
+                lines += days(ledger, context, "    ")
+            lines.append("  every other context:")
+            lines += days(ledger, None, "    ")
         return lines
 
     def _read_budget_file(self):
@@ -428,17 +475,21 @@ class PhilterDiffuse:
                 fcntl.flock(lock, fcntl.LOCK_EX)
             yield
 
-    def _charge(self, epsilon, budget_ceiling, window=None, release=None):
+    def _charge(self, epsilon, budget_ceiling, window=None, release=None, context=None):
         """
         Adds epsilon to the amount spent, as one step with the ceiling check so that concurrent runs
         cannot each pass the check on the same balance. Raises BudgetExceeded without charging when
-        the ceiling would be passed. Returns (spent, day): what the source has spent after the charge,
-        or with a window what the window's busiest day has spent, and that day.
+        the ceiling would be passed. Returns (spent, day, context): what the source has spent after the
+        charge, or with a window what the window's busiest day has spent, that day, and its context.
 
         With a window, a (from, to) pair of UTC days, the budget file keeps the amount spent per day:
         the release is charged to every day in the window, and the ceiling applies to each day. A
         document is recorded under one day, so only the releases whose windows include that day add
         to its privacy loss.
+
+        With a window and context, the release is charged to that context's days alone, and the ceiling
+        applies to each context and day: a document is also recorded under one context. A release with
+        no context reads every context, so it is charged to all of them, and the busiest one decides.
 
         With release, the log entry for this release, the entry is added to the release log right
         after the charge is written. A refused release adds nothing.
@@ -453,24 +504,29 @@ class PhilterDiffuse:
             if charged is not None:
                 if release is not None:
                     self.release_log_collection.insert_one(dict(release))
-                return charged["spent_epsilon"], None
+                return charged["spent_epsilon"], None, None
             spent = self._get_spent_epsilon()
         else:
             with self._budget_lock():
                 budget_data = self._read_budget_file()
                 if window:
                     ledger = _daily_ledger(budget_data.get(self.collection_name))
-                    day, spent = _busiest_day(ledger, *window)
+                    day, spent, busiest = _busiest_day(ledger, *window, context)
                     if spent + epsilon <= budget_ceiling:
-                        ledger["releases"].append({"from": window[0], "to": window[1], "epsilon": epsilon})
+                        charge = {"from": window[0], "to": window[1], "epsilon": epsilon}
+                        if context is not None:
+                            charge["context"] = context
+                        ledger["releases"].append(charge)
                         budget_data[self.collection_name] = ledger
                         self._write_budget_file(budget_data)
                         if release is not None:
                             self._log_release(release)
-                        # Every day in the window was charged the same, so the busiest day stays so.
-                        return spent + epsilon, day
+                        # Every day in the window was charged the same, and with no context every context
+                        # was, so the busiest day stays so.
+                        return spent + epsilon, day, busiest
+                    in_context = f" in context \"{busiest}\"" if busiest is not None else ""
                     raise BudgetExceeded(f"This release costs epsilon {epsilon:g}, and {day} has spent {spent:g} "
-                                         f"of its budget ceiling of {budget_ceiling:g} at {self.collection_name}. "
+                                         f"of its budget ceiling of {budget_ceiling:g}{in_context} at {self.collection_name}. "
                                          f"Nothing was released and no budget was spent. Raise --scale or list "
                                          f"fewer types to spend less, or release days with budget left.")
                 spent = budget_data.get(self.collection_name, 0.0)
@@ -479,7 +535,7 @@ class PhilterDiffuse:
                     self._write_budget_file(budget_data)
                     if release is not None:
                         self._log_release(release)
-                    return spent + epsilon, None
+                    return spent + epsilon, None, None
         raise BudgetExceeded(f"This release costs epsilon {epsilon:g}, and {self.collection_name} has spent "
                              f"{spent:g} of its budget ceiling of {budget_ceiling:g}. Nothing was released and "
                              f"no budget was spent. Raise --scale or list fewer types to spend less.")
@@ -551,11 +607,12 @@ class PhilterDiffuse:
             for key, value in private_counts.items():
                 writer.writerow([key, _displayed_count(value, threshold)])
 
-    def privatize_counts(self, raw_counts, scale=2.0, budget_ceiling=10.0, window=None):
+    def privatize_counts(self, raw_counts, scale=2.0, budget_ceiling=10.0, window=None, context=None):
         """
         Applies Discrete Laplace noise to counts and returns (private_counts, epsilon). Raises
         BudgetExceeded, releasing nothing, when the release would pass the persistent budget ceiling.
-        With a window, a (from, to) pair of UTC days, the ceiling applies to each day in it.
+        With a window, a (from, to) pair of UTC days, the ceiling applies to each day in it, and with
+        context as well, to each day of that context.
         """
         if not math.isfinite(scale) or scale <= 0:
             raise ValueError("Scale must be a positive number.")
@@ -580,22 +637,25 @@ class PhilterDiffuse:
                    "source": self.collection_name, "epsilon": epsilon, "scale": float(scale), "pii_types": keys}
         if window:
             release["from"], release["to"] = window
+            if context is not None:
+                release["context"] = context
 
         # Charge before sampling: a failure after this overcharges, while the reverse could release
         # counts that were never paid for.
-        self.spent_after_release = self._charge(epsilon, budget_ceiling, window, release)
+        self.spent_after_release = self._charge(epsilon, budget_ceiling, window, release, context)
 
         noisy = measurement([int(raw_counts[k]) for k in keys])
         return {k: max(0, v) for k, v in zip(keys, noisy)}, epsilon
 
     def generate_audit_report(self, private, epsilon, csv_file=None, threshold=0, spent=None,
-                              budget_ceiling=None, day=None, evaluation=None):
+                              budget_ceiling=None, day=None, evaluation=None, context=None):
         """
         Prints the audit report for a release. It holds no raw counts: standard output ends up in
         logs, and exact counts there would undo the noise added to the release. With spent and
         budget_ceiling, it gives the budget spent and remaining after the release, on the given day
-        for a budget kept per day, and the membership risk for what was spent. With evaluation, what
-        load_evaluation read, it adds the policy's recall for each type.
+        for a budget kept per day, in the given context if there is one, and the membership risk for
+        what was spent. With evaluation, what load_evaluation read, it adds the policy's recall for
+        each type.
         """
         print("\n" + "="*40)
         print("PRIVACY AUDIT REPORT")
@@ -606,7 +666,7 @@ class PhilterDiffuse:
         print(f"Protection Strength:   {self._interpret_epsilon(epsilon)} (this release)")
         print(f"Influence Limit:      e^{epsilon:.2f} ({math.exp(epsilon):.2f}x, this release)")
         if spent is not None and budget_ceiling is not None:
-            on_day = f" on {day}" if day else ""
+            on_day = (f" on {day}" if day else "") + (f" in context \"{context}\"" if context is not None else "")
             print(f"Budget Spent:         {spent:.4f} of {budget_ceiling:.4f}{on_day}"
                   + (" (the busiest day from --from to --to)" if day else ""))
             print(f"Budget Remaining:     {max(0.0, budget_ceiling - spent):.4f}{on_day}")
@@ -749,7 +809,8 @@ AUDIT_REPORT_LIMITS = [
 ]
 
 
-def build_audit_report(engine, private, epsilon, scale, budget_ceiling, threshold=0, window=None, evaluation=None):
+def build_audit_report(engine, private, epsilon, scale, budget_ceiling, threshold=0, window=None, evaluation=None,
+                       context=None):
     """
     Returns the audit report for a release as a dict for --report. Like the printed report it holds no
     raw counts, only the privatized counts that are already in the CSV.
@@ -760,6 +821,7 @@ def build_audit_report(engine, private, epsilon, scale, budget_ceiling, threshol
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "source": engine.collection_name,
         "window": {"from": window[0], "to": window[1]} if window else None,
+        "context": context,
         "mechanism": {"name": "Discrete Laplace", "scale": scale, "types": len(private)},
         "epsilon": epsilon,
         "budget": None,
@@ -770,11 +832,12 @@ def build_audit_report(engine, private, epsilon, scale, budget_ceiling, threshol
         "limits": AUDIT_REPORT_LIMITS,
     }
     if engine.spent_after_release:
-        # With a window the busiest day is the bound: each document is recorded under one day, and
-        # every release that covers that day adds to what its documents have lost.
-        spent, day = engine.spent_after_release
+        # With a window the busiest day is the bound: each document is recorded under one context and
+        # one day, and every release that covers that day of that context adds to what its documents
+        # have lost.
+        spent, day, busiest = engine.spent_after_release
         report["budget"] = {"spent": spent, "ceiling": budget_ceiling, "remaining": max(0.0, budget_ceiling - spent),
-                            "day": day}
+                            "day": day, "context": busiest}
         report["risk"] = {"epsilon": spent, "membership_risk": membership_risk(spent)}
     return report
 
@@ -881,12 +944,12 @@ def main(argv=None):
     parser.add_argument("--scale", type=_scale, default=None, help="Scale for Laplace noise (higher = more privacy, less accuracy). Defaults to 2.0.")
     parser.add_argument("--output", type=str, default=None, help="Required for a release. Path to write the privatized PII counts to a CSV file.")
     parser.add_argument("--threshold", type=_threshold, default=None, help="Counts below this threshold will be output as 'None'.")
-    parser.add_argument("--budget-ceiling", type=_ceiling, default=10.0, help="The maximum total epsilon allowed per source, and with --philter-url per UTC day.")
+    parser.add_argument("--budget-ceiling", type=_ceiling, default=10.0, help="The maximum total epsilon allowed per source, and with --philter-url per context and UTC day.")
     parser.add_argument("--budget-warning-share", type=_share, default=None, metavar="SHARE", help=f"Print a warning on standard error when a release leaves a source, or with --philter-url a day, past this share of --budget-ceiling, from 0 to 1. Defaults to {DEFAULT_WARNING_SHARE}.")
     parser.add_argument("--budget-file", type=str, default=None, metavar="PATH", help=f"Where to keep the privacy budget, for sources other than MongoDB. Defaults to the {BUDGET_FILE_ENV} environment variable, then {DEFAULT_BUDGET_FILE}.")
     parser.add_argument("--budget-status", action="store_true", help="Print the epsilon spent and remaining for each source in the budget file, or with --mongo-uri in MongoDB, against --budget-ceiling, and exit. It reads no counts, makes no request to Philter, and spends nothing.")
     parser.add_argument("--aggregates", action="store_true", help="Read Philter's aggregated, document-presence PII counts instead of counting documents per field. With --philter-url they are read through Philter's API; otherwise from the pii_count_aggregates collection (deprecated).")
-    parser.add_argument("--context", type=str, default=None, help="When reading aggregates, restrict to a single Philter context.")
+    parser.add_argument("--context", type=str, default=None, help="When reading aggregates, restrict to a single Philter context. With --philter-url, the release is charged to that context's privacy budget alone.")
     parser.add_argument("--philter-url", type=str, default=None, metavar="URL", help=f"Read the aggregates through Philter's API (Philter 4.0 or later) at this URL, such as https://localhost:8080, instead of from MongoDB. Implies --aggregates. The API key is read from the {PHILTER_API_KEY_ENV} environment variable.")
     parser.add_argument("--philter-ca-cert", type=str, default=None, metavar="PEM_FILE", help="With --philter-url, a PEM file holding a certificate to trust in addition to the system's certificate authorities, such as Philter's self-signed certificate.")
     parser.add_argument("--from", dest="date_from", type=_day, default=None, metavar="YYYY-MM-DD", help="Required with --philter-url. Read only counts for this UTC day or later. The release is charged to the privacy budget of every day from --from to --to.")
@@ -952,6 +1015,12 @@ def main(argv=None):
     if args.philter_url and not (args.date_from and args.date_to):
         parser.error("--philter-url requires --from and --to. The release is charged to the privacy budget of "
                      "each UTC day from one to the other.")
+    if args.philter_url and args.context is not None:
+        # Charged under the name Philter filters on. Philter reads a blank name as every context, which
+        # a release cannot be charged to as one context.
+        args.context = args.context.strip(JAVA_TRIMMED)
+        if not args.context.strip():
+            parser.error("--context must name a context. Leave it out to release every context.")
 
     try:
         if args.input:
@@ -1006,9 +1075,10 @@ def main(argv=None):
 
         # 2. Privatize
         window = (args.date_from, args.date_to) if args.philter_url else None
-        private_data, spent_epsilon = engine.privatize_counts(raw_data, scale=args.scale,
-                                                              budget_ceiling=args.budget_ceiling, window=window)
-        spent, day = engine.spent_after_release
+        context = args.context if args.philter_url else None
+        private_data, spent_epsilon = engine.privatize_counts(raw_data, scale=args.scale, budget_ceiling=args.budget_ceiling,
+                                                              window=window, context=context)
+        spent, day, busiest = engine.spent_after_release
 
         # 3. Output to CSV
         engine.write_counts_to_csv(private_data, args.output, threshold=args.threshold)
@@ -1016,14 +1086,17 @@ def main(argv=None):
         # 4. Report
         if args.report:
             write_audit_report(build_audit_report(engine, private_data, spent_epsilon, args.scale, args.budget_ceiling,
-                                                  threshold=args.threshold, window=window, evaluation=evaluation),
+                                                  threshold=args.threshold, window=window, evaluation=evaluation,
+                                                  context=context),
                                args.report)
         engine.generate_audit_report(private_data, spent_epsilon, csv_file=args.output, threshold=args.threshold,
-                                     spent=spent, budget_ceiling=args.budget_ceiling, day=day, evaluation=evaluation)
+                                     spent=spent, budget_ceiling=args.budget_ceiling, day=day, evaluation=evaluation,
+                                     context=busiest)
         if args.report:
             print(f"Audit report written to {args.report}")
         if spent > args.budget_warning_share * args.budget_ceiling:
-            spender = f"{day} has spent {spent:g} of its budget ceiling of {args.budget_ceiling:g} at {engine.collection_name}" \
+            in_context = f" in context \"{busiest}\"" if busiest is not None else ""
+            spender = f"{day} has spent {spent:g} of its budget ceiling of {args.budget_ceiling:g}{in_context} at {engine.collection_name}" \
                 if day else f"{engine.collection_name} has spent {spent:g} of its budget ceiling of {args.budget_ceiling:g}"
             print(f"WARNING: {spender}, past the warning share of {args.budget_warning_share * 100:g}%.", file=sys.stderr)
 
