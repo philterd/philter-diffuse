@@ -967,9 +967,8 @@ class TestDeclaredTypes(TempDirTestCase):
             return rows, json.load(f)["claims"], err.getvalue()
 
     def test_restrict_keeps_declared_types_in_declared_order(self):
-        counts, left_out = restrict_to_declared_types({"ssn": 5, "age": 7, "passport-number": 1}, ["email-address", "ssn"])
+        counts = restrict_to_declared_types({"ssn": 5, "age": 7, "passport-number": 1}, ["email-address", "ssn"])
         self.assertEqual(list(counts.items()), [("email-address", 0), ("ssn", 5)])
-        self.assertEqual(left_out, 2)
 
     def test_rows_and_epsilon_do_not_reveal_a_type_only_one_document_holds(self):
         # These two inputs differ by one document. Neither the rows nor the charge may differ.
@@ -980,14 +979,37 @@ class TestDeclaredTypes(TempDirTestCase):
         self.assertEqual(without[:2], with_rare[:2])
         self.assertEqual(without[1], 1.0)
 
-    def test_undeclared_type_is_left_out_and_reported_only_as_a_count(self):
-        rows, _, err = self.run_json({"ssn": 500, "passport-number": 1}, "--pii-types", "ssn")
-        self.assertEqual(rows, ["ssn"])
-        self.assertIn("1 PII type(s)", err)
-        self.assertNotIn("passport-number", err)
+    def test_undeclared_type_is_left_out_without_saying_so(self):
+        # These two inputs differ by one document, which holds a type that is not declared.
+        for counts in ({"ssn": 500}, {"ssn": 500, "passport-number": 1}):
+            with self.subTest(counts=counts):
+                if os.path.exists("privacy_budget.json"):
+                    os.remove("privacy_budget.json")
+                self.assertEqual(self.run_json(counts, "--pii-types", "ssn"), (["ssn"], 0.5, ""))
 
-    def test_no_warning_when_every_type_is_declared(self):
-        self.assertEqual(self.run_json({"ssn": 500}, "--pii-types", "ssn")[2], "")
+    def test_a_refused_release_does_not_depend_on_the_undeclared_types(self):
+        refusals = []
+        for counts in ({"ssn": 500}, {"ssn": 500, "passport-number": 1}):
+            self.write_counts(counts)
+            refusals.append(self.run_main("--input", "counts.json", "--source", "claims", "--pii-types", "ssn",
+                                          "--budget-ceiling", "0.1", "--output", "out.csv"))
+        self.assertEqual(refusals[0][0], 1)
+        self.assertEqual(refusals[0], refusals[1])
+
+    def test_names_philter_does_not_record_are_warned_about_whatever_the_counts_hold(self):
+        for number, counts in enumerate(({"ssn": 5}, {"ssn": 5, "email-address": 3, "email_address": 2})):
+            with self.subTest(counts=counts), StubPhilter([_entry("claims", "2026-09-15", counts)]) as philter, \
+                    patch.dict(os.environ, {PHILTER_API_KEY_ENV: API_KEY}):
+                code, _, err = self.run_main("--philter-url", philter.url, "--from", "2026-09-01", "--to", "2026-09-30",
+                                             "--pii-types", "ssn,email_address,SSN", "--budget-file", f"{number}.json",
+                                             "--output", "out.csv")
+                self.assertEqual(code, 0, err)
+                self.assertEqual(err, "WARNING: --pii-types has names that are not known Philter types: email_address, SSN. "
+                                      "Check the spelling. A name Philter does not record is released as 0 plus noise "
+                                      "and still costs epsilon.\n")
+
+    def test_names_are_not_checked_for_a_source_with_its_own(self):
+        self.assertEqual(self.run_json({"creditcard": 500}, "--pii-types", "creditcard")[2], "")
 
     def test_repeated_type_is_charged_once(self):
         rows, spent, _ = self.run_json({"ssn": 500}, "--pii-types", "ssn, ssn", "--scale", "2.0")

@@ -16,6 +16,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A release that leaves its source, or with `--philter-url` a day, past a share of `--budget-ceiling` prints a warning on standard error. The share is 0.8 unless `--budget-warning-share` sets another.
 - Each release adds one entry to a release log next to the budget: `privacy_budget.releases.jsonl` beside the budget file, or the `privacy_releases` collection in MongoDB. An entry gives the time, the source, the epsilon, the scale, the declared types, and the window when there is one, and never a count. It is written right after the charge, under the same lock, and a refused release adds none.
 
+### PII types
+
+- The warning that gave how many types in the source are not in `--pii-types` is gone. The number came from the data and no epsilon covered it, so one document could change it, and a refused release printed it too. ([#12](https://github.com/philterd/philter-diffuse/issues/12))
+- With `--philter-url` or `--aggregates`, a name in `--pii-types` that Philter doesn't use prints a warning on standard error, so a misspelled type is still caught. The check doesn't read the counts.
+
 ### Audit report
 
 - `--report PATH` writes the audit report as JSON: epsilon, the scale and number of types, the budget spent with this release and what remains, a membership risk, the threshold, and the privatized counts that are in the CSV. Like standard output, it holds no raw counts. ([#7](https://github.com/philterd/philter-diffuse/issues/7))

@@ -47,7 +47,8 @@ The JSON file must be a flat object where keys represent the PII type and values
 *   **Choose the list before looking at the counts**, from your redaction policy or from what your report needs. Choosing it from the counts brings the disclosure back. Keep the list the same between releases.
 *   **Each type costs `1 / scale`**, whether or not the source holds it, because one document can add to every listed type at once. List only the types you need.
 *   **A listed type the source does not hold** is counted as 0 and receives noise like any other.
-*   **Types not listed** are left out of the release. A warning on standard error gives how many, without their names, so a misspelled type does not go unnoticed. Names must match the source exactly. Philter uses its filter type names, such as `ssn`, `email-address`, `phone-number`, `credit-card`, and `person`.
+*   **Types not listed** are left out of the release, and nothing in the output says so. Even a count of them would depend on the data, with no epsilon to bound it.
+*   **Names must match the source exactly.** Philter uses its filter type names, such as `ssn`, `email-address`, `phone-number`, `credit-card`, and `person`. With `--philter-url` or `--aggregates`, a listed name that isn't one of them prints a warning on standard error, so a misspelled type does not go unnoticed. The check reads only `--pii-types`, never the counts. With `--input`, or when counting fields in MongoDB, the names are your own and are not checked.
 
 ## Command Line Options
 

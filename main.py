@@ -61,6 +61,17 @@ DEFAULT_WARNING_SHARE = 0.8
 # The MongoDB collection that holds the release log, next to the privacy_metadata collection.
 RELEASE_LOG_COLLECTION = "privacy_releases"
 
+# The types Philter records counts for: the names in Phileas's FilterType, from the Phileas 4.5.0 in
+# Philter 4.0 on. An unlisted name only prints a warning, so a type Phileas adds later still works.
+PHILTER_PII_TYPES = frozenset((
+    "age", "bank-routing-number", "bitcoin-address", "canada-sin", "city", "county", "credit-card",
+    "currency", "custom-dictionary", "date", "dea-number", "device-identifier", "drivers-license-number",
+    "ein", "email-address", "first-name", "health-plan-member-id", "hospital", "hospital-abbreviation",
+    "iban-code", "id", "ip-address", "itin", "mac-address", "mbi", "medical-record-number", "npi", "other",
+    "passport-number", "person", "pheye", "phone-number", "phone-number-extension", "section", "ssn",
+    "state", "state-abbreviation", "street-address", "surname", "tracking-number", "url", "vin", "zip-code",
+))
+
 # The last day a YYYY-MM-DD date can name.
 LAST_DAY = date.max.isoformat()
 
@@ -795,15 +806,15 @@ def write_audit_report(report, file_path):
 
 def restrict_to_declared_types(raw_counts, pii_types):
     """
-    Returns (counts, left_out): a count for exactly the declared types, in the declared order, and
-    how many other types the source held. A declared type the source lacks counts as 0.
+    Returns a count for exactly the declared types, in the declared order. A declared type the
+    source lacks counts as 0.
 
     The released rows must not depend on the data. A row for each type found would show that at
     least one document held that type, however much noise its count received, and no epsilon
-    bounds that disclosure.
+    bounds that disclosure. Saying that other types were left out, or how many, would disclose
+    the same thing, so nothing reports them.
     """
-    counts = {pii_type: raw_counts.get(pii_type, 0) for pii_type in pii_types}
-    return counts, len(set(raw_counts) - set(pii_types))
+    return {pii_type: raw_counts.get(pii_type, 0) for pii_type in pii_types}
 
 
 def _pii_types(value):
@@ -953,6 +964,15 @@ def main(argv=None):
         parser.error("--philter-url requires --from and --to. The release is charged to the privacy budget of "
                      "each UTC day from one to the other.")
 
+    if args.aggregates:
+        # Checked against the names Philter uses, never against the counts, so the warning says
+        # nothing about the data. Other sources have names of their own.
+        unknown = [pii_type for pii_type in args.pii_types if pii_type not in PHILTER_PII_TYPES]
+        if unknown:
+            print(f"WARNING: --pii-types has names that are not known Philter types: {', '.join(unknown)}. "
+                  f"Check the spelling. A name Philter does not record is released as 0 plus noise and still "
+                  f"costs epsilon.", file=sys.stderr)
+
     try:
         if args.input:
             # The budget is tracked under a declared name, so copying or renaming the file does not
@@ -993,10 +1013,7 @@ def main(argv=None):
                 print(f"Error: MongoDB connection failed: {e}")
                 sys.exit(1)
 
-        raw_data, left_out = restrict_to_declared_types(raw_data, args.pii_types)
-        if left_out:
-            # A count, not names: this output may be kept where the names would disclose something.
-            print(f"WARNING: {left_out} PII type(s) in the source are not in --pii-types and were left out of this release.", file=sys.stderr)
+        raw_data = restrict_to_declared_types(raw_data, args.pii_types)
 
         # Read and checked before anything is charged, so a bad file or path costs no budget.
         evaluation = load_evaluation(args.evaluation, args.pii_types) if args.evaluation else None
