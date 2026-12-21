@@ -61,8 +61,10 @@ DEFAULT_WARNING_SHARE = 0.8
 # The MongoDB collection that holds the release log, next to the privacy_metadata collection.
 RELEASE_LOG_COLLECTION = "privacy_releases"
 
-# The types Philter records counts for: the names in Phileas's FilterType, from the Phileas 4.5.0 in
-# Philter 4.0 on. An unlisted name only prints a warning, so a type Phileas adds later still works.
+# The types Philter records counts for: the FilterType names in Phileas 4.5.0, which Philter 4.0.x
+# uses, and in Phileas 4.6.0 and later. Add a type when Phileas adds one. Keep a removed type while a
+# supported Philter release uses a Phileas that has it: hospital-abbreviation and state-abbreviation
+# are gone from 4.6.0 but recorded by Philter 4.0.x. An unlisted name only prints a warning.
 PHILTER_PII_TYPES = frozenset((
     "age", "bank-routing-number", "bitcoin-address", "canada-sin", "city", "county", "credit-card",
     "currency", "custom-dictionary", "date", "dea-number", "device-identifier", "drivers-license-number",
