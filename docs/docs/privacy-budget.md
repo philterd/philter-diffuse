@@ -37,7 +37,8 @@ Philter records the counts of each redaction under one UTC day, so a document is
 
 Philter also records each redaction under one context, so the budget is kept per context as well:
 
-*   A release with `--context NAME` is charged to the days in its window for that context only, and `--budget-ceiling` applies to each context and day. Releases for separate contexts read separate documents, so they don't share a budget.
+*   A release with `--context NAME` is charged to the days in its window for that context only, and `--budget-ceiling` applies to each context and day. Releases for separate contexts read separate redactions, so they don't share a budget.
+*   The bound is per redaction, not per source document. If the same text is redacted in more than one context, or on more than one day, each redaction is counted separately, so its privacy loss can reach `--budget-ceiling` once for each context and day it was redacted in. Account for this when one pipeline sends the same documents through several contexts.
 *   A release without `--context` reads every context, so it is charged to all of them. It is refused when the busiest context on any day in its window would pass the ceiling, and the error names that context if it has spent more than the others.
 *   The name is trimmed as Philter trims it, and a blank `--context` is refused: Philter reads a blank name as every context.
 *   Without Philter's `ADMIN_CROSS_USER_ACCESS_ENABLED`, `--context NAME` reads only the API key's user's contexts of that name, but the release is charged to the name for every user. That overcharges other users' contexts of the same name, and never undercharges.
