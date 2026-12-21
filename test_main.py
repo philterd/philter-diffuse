@@ -952,6 +952,172 @@ class TestDailyBudget(TempDirTestCase):
                 self.assertAlmostEqual(main._busiest_day(ledger, day, day)[1], loss)
 
 
+class TestContextBudget(TempDirTestCase):
+    """
+    With --philter-url and --context, the per-day budget is kept per context. Philter records each
+    redaction under one context, so releases for separate contexts read separate documents. Two types
+    at the default scale of 2.0 cost epsilon 1.0 per release.
+    """
+
+    run_cli = TestPhilterApi.run_cli
+    ledger = TestDailyBudget.ledger
+
+    ENTRIES = [_entry("claims-intake", "2026-09-01", {"SSN": 4}), _entry("billing", "2026-09-02", {"SSN": 6}),
+               _entry("hr", "2026-09-03", {"PERSON": 2})]
+
+    def release(self, philter, *context, first_day="2026-09-01", last_day="2026-09-30", ceiling="1.0"):
+        return self.run_cli("--philter-url", philter.url, "--from", first_day, "--to", last_day,
+                            "--budget-ceiling", ceiling, "--output", "out.csv", *context)
+
+    def test_releases_for_separate_contexts_each_spend_up_to_the_ceiling(self):
+        with StubPhilter(self.ENTRIES) as philter:
+            for context in ("claims-intake", "billing", "hr"):
+                code, _, err = self.release(philter, "--context", context)
+                self.assertEqual(code, 0, err)
+            self.assertEqual(self.ledger(philter)["releases"], [
+                {"from": "2026-09-01", "to": "2026-09-30", "epsilon": 1.0, "context": context}
+                for context in ("claims-intake", "billing", "hr")])
+            code, _, err = self.release(philter, "--context", "billing", first_day="2026-09-30", last_day="2026-10-01")
+            self.assertEqual(code, 1)
+            self.assertIn('2026-09-30 has spent 1 of its budget ceiling of 1 in context "billing"', err)
+
+    def test_a_release_of_every_context_is_charged_to_each(self):
+        with StubPhilter(self.ENTRIES) as philter:
+            self.assertEqual(self.release(philter, ceiling="2.0")[0], 0)
+            for context in ("claims-intake", "billing"):
+                code, _, err = self.release(philter, "--context", context, ceiling="2.0")
+                self.assertEqual(code, 0, err)
+            # Both named contexts have spent 2, so every context can't take another release.
+            code, _, err = self.release(philter, ceiling="2.0")
+            self.assertEqual(code, 1)
+            self.assertIn('2026-09-01 has spent 2 of its budget ceiling of 2 in context "billing"', err)
+            # hr has spent only the release of every context.
+            code, _, err = self.release(philter, "--context", "hr", ceiling="2.0")
+            self.assertEqual(code, 0, err)
+            code, _, err = self.release(philter, "--context", "claims-intake", ceiling="2.0")
+            self.assertEqual(code, 1)
+            self.assertIn('in context "claims-intake"', err)
+
+    def test_releases_charged_before_contexts_count_against_every_context(self):
+        with StubPhilter(self.ENTRIES) as philter:
+            key = f"pii_count_aggregates@{philter.url}"
+            for entry in (1.0, {"spent_on_every_day": 0.0,
+                                "releases": [{"from": "2026-09-01", "to": "2026-09-30", "epsilon": 1.0}]}):
+                with self.subTest(entry=entry):
+                    self.write_counts({key: entry}, "privacy_budget.json")
+                    code, _, err = self.release(philter, "--context", "hr")
+                    self.assertEqual(code, 1)
+                    self.assertIn("2026-09-01 has spent 1 of its budget ceiling of 1", err)
+
+    def test_the_context_is_trimmed_as_philter_trims_it(self):
+        with StubPhilter(self.ENTRIES) as philter:
+            code, _, err = self.release(philter, "--context", " billing\t")
+            self.assertEqual(code, 0, err)
+            self.assertEqual(philter.requests[-1]["params"]["context"], "billing")
+            self.assertEqual(self.ledger(philter)["releases"][-1]["context"], "billing")
+            code, _, err = self.release(philter, "--context", "billing")
+            self.assertEqual(code, 1)
+            # Java's String.trim leaves a no-break space, so Philter reads another context.
+            self.release(philter, "--context", "billing ")
+            self.assertEqual(philter.requests[-1]["params"]["context"], "billing ")
+
+    def test_a_blank_context_is_refused(self):
+        # Philter reads a blank context as every context.
+        with StubPhilter(self.ENTRIES) as philter:
+            for context in ("", "  ", "\t", " "):
+                with self.subTest(context=context):
+                    code, _, err = self.release(philter, "--context", context)
+                    self.assertEqual(code, 2)
+                    self.assertIn("--context must name a context", err)
+            self.assertEqual(philter.requests, [])
+        self.assertFalse(os.path.exists("privacy_budget.json"))
+
+    def test_counts_from_another_context_are_not_charged_to_this_one(self):
+        with StubPhilter(self.ENTRIES) as philter:
+            original = philter.server.RequestHandlerClass.do_GET
+
+            def ignoring_context(handler):
+                handler.path = handler.path.replace("context=", "ignored=")
+                original(handler)
+
+            philter.server.RequestHandlerClass.do_GET = ignoring_context
+            code, out, err = self.release(philter, "--context", "billing")
+        self.assertEqual(code, 1)
+        self.assertIn('counts for a context other than "billing"', err)
+        self.assertFalse(os.path.exists("out.csv"))
+        self.assertFalse(os.path.exists("privacy_budget.json"))
+
+    def test_the_charge_to_a_context_and_day_is_the_composed_loss_of_the_releases_that_read_it(self):
+        # A document is recorded under one context and one day, so it is in the counts of exactly the
+        # releases for its context, or for every context, whose windows hold its day.
+        releases = [(None, "2026-09-01", "2026-09-30", 2.0), ("a", "2026-09-15", "2026-10-15", 4.0),
+                    ("b", "2026-09-20", "2026-09-20", 1.0), ("a", "2026-09-20", "2026-09-25", 8.0),
+                    (None, "2026-10-01", "2026-10-31", 8.0)]
+        pii_types = ["SSN", "PERSON", "EMAIL"]
+        engine = PhilterDiffuse(collection_name="deployment", budget_file="budget.json")
+        for context, first_day, last_day, scale in releases:
+            engine.privatize_counts({t: 10 for t in pii_types}, scale=scale, budget_ceiling=100.0,
+                                    window=(first_day, last_day), context=context)
+        with open("budget.json") as f:
+            ledger = json.load(f)["deployment"]
+
+        compose = getattr(main.dp.c, "make_composition", None) or main.dp.c.make_basic_composition
+        def laplace(scale):
+            return main.dp.m.make_laplace(input_domain=main.dp.vector_domain(main.dp.atom_domain(T="i64")),
+                                          input_metric=main.dp.l1_distance(T="i64"), scale=scale)
+        for context in ("a", "b", "c"):
+            for day in ("2026-08-31", "2026-09-01", "2026-09-15", "2026-09-20", "2026-09-26", "2026-10-01",
+                        "2026-10-16"):
+                with self.subTest(context=context, day=day):
+                    reading = [scale for named, first_day, last_day, scale in releases
+                               if named in (None, context) and first_day <= day <= last_day]
+                    loss = compose([laplace(scale) for scale in reading]).map(len(pii_types)) if reading else 0.0
+                    self.assertAlmostEqual(main._busiest_day(ledger, day, day, context)[1], loss)
+        # Without a context, a release is bounded by the busiest context: b, on 2026-09-20.
+        self.assertEqual(main._busiest_day(ledger, "2026-09-01", "2026-10-31")[::2], ("2026-09-20", "b"))
+
+    def test_status_lists_each_context(self):
+        engine = PhilterDiffuse(collection_name="deployment", budget_file="privacy_budget.json")
+        for context, first_day, last_day in ((None, "2026-09-01", "2026-09-30"), ("billing", "2026-09-15", "2026-10-15")):
+            engine._charge(1.0, 10.0, (first_day, last_day), context=context)
+        code, out, err = self.run_main("--budget-status")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.splitlines(), [
+            "Privacy budget in privacy_budget.json, against a ceiling of 10:",
+            "deployment, per UTC day:",
+            '  context "billing":',
+            "    2026-09-01 to 2026-09-14: spent 1, remaining 9",
+            "    2026-09-15 to 2026-09-30: spent 2, remaining 8",
+            "    2026-10-01 to 2026-10-15: spent 1, remaining 9",
+            "    every other day: spent 0, remaining 10",
+            "  every other context:",
+            "    2026-09-01 to 2026-09-30: spent 1, remaining 9",
+            "    every other day: spent 0, remaining 10",
+        ])
+
+    def test_the_report_and_log_name_the_context(self):
+        with StubPhilter(self.ENTRIES) as philter:
+            self.assertEqual(self.release(philter, "--context", "billing", ceiling="10")[0], 0)
+            code, out, err = self.release(philter, "--context", "billing", "--report", "audit.json", ceiling="10")
+            self.assertEqual(code, 0, err)
+            self.assertIn('Budget Spent:         2.0000 of 10.0000 on 2026-09-01 in context "billing"', out)
+            with open("audit.json") as f:
+                report = json.load(f)
+            self.assertEqual(report["context"], "billing")
+            self.assertEqual(report["budget"]["context"], "billing")
+            code, out, err = self.release(philter, "--report", "audit.json", ceiling="10")
+            self.assertEqual(code, 0, err)
+            with open("audit.json") as f:
+                report = json.load(f)
+            # A release of every context reports the busiest one.
+            self.assertIsNone(report["context"])
+            self.assertEqual(report["budget"]["context"], "billing")
+            self.assertEqual(report["budget"]["spent"], 3.0)
+        with open("privacy_budget.releases.jsonl") as f:
+            logged = [json.loads(line).get("context") for line in f]
+        self.assertEqual(logged, ["billing", "billing", None])
+
+
 class TestDeclaredTypes(TempDirTestCase):
     """The released rows and the epsilon charged must not depend on which types the data holds."""
 
@@ -1469,7 +1635,7 @@ class TestReleaseLog(TempDirTestCase):
         engine = PhilterDiffuse("mongodb://localhost:27017/log_db")
         for _ in range(2):
             engine.privatize_counts({"ssn": 5, "age": 7}, scale=2.0, budget_ceiling=2.5)
-            self.assertEqual(engine.spent_after_release, (engine._get_spent_epsilon(), None))
+            self.assertEqual(engine.spent_after_release, (engine._get_spent_epsilon(), None, None))
         with self.assertRaises(BudgetExceeded):
             engine.privatize_counts({"ssn": 5, "age": 7}, scale=2.0, budget_ceiling=2.5)
         entries = list(engine.db[main.RELEASE_LOG_COLLECTION].find({}, {"_id": False}))
@@ -1524,7 +1690,7 @@ class TestAuditReportFile(TempDirTestCase):
         self.assertEqual(report["source"], "claims")
         self.assertIsNone(report["window"])
         self.assertEqual(report["mechanism"], {"name": "Discrete Laplace", "scale": 3.0, "types": 3})
-        self.assertEqual(report["budget"], {"spent": 1.0, "ceiling": 10.0, "remaining": 9.0, "day": None})
+        self.assertEqual(report["budget"], {"spent": 1.0, "ceiling": 10.0, "remaining": 9.0, "day": None, "context": None})
         self.assertAlmostEqual(report["risk"]["membership_risk"], main.membership_risk(1.0))
         self.assertIsNone(report["evaluation"])
         self.assertIn("Membership Risk:      73.1% at most", out)
@@ -1571,7 +1737,8 @@ class TestAuditReportFile(TempDirTestCase):
         self.assertEqual(code, 0, err)
         report = self.read_report()
         self.assertEqual(report["window"], {"from": "2026-09-01", "to": "2026-09-30"})
-        self.assertEqual(report["budget"], {"spent": 2.0, "ceiling": 10.0, "remaining": 8.0, "day": "2026-09-10"})
+        self.assertEqual(report["budget"], {"spent": 2.0, "ceiling": 10.0, "remaining": 8.0, "day": "2026-09-10",
+                                            "context": None})
 
     def test_nothing_released_means_no_budget_in_the_report(self):
         engine = PhilterDiffuse(collection_name="claims")

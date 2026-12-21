@@ -15,9 +15,10 @@ python main.py --philter-url https://localhost:8080 --from 2026-09-01 --to 2026-
 | `version`, `generated_at` | The Philter Diffuse version and when the release ran (UTC). |
 | `source` | The name the privacy budget is tracked under: `--source`, the MongoDB collection, or the Philter URL. |
 | `window` | With `--philter-url`, the `from` and `to` UTC days the counts cover. `null` otherwise. |
+| `context` | With `--philter-url`, the `--context` the counts were read for. `null` for every context, and for other sources. |
 | `mechanism` | `Discrete Laplace`, its `scale`, and the number of `types` released. |
 | `epsilon` | What this release spent: the number of types divided by the scale. |
-| `budget` | After this release: the epsilon `spent`, the `ceiling`, and what `remaining`. With a window, `day` is the busiest day in it, and `spent` is what that day has spent. |
+| `budget` | After this release: the epsilon `spent`, the `ceiling`, and what `remaining`. With a window, `day` is the busiest day in it, and `spent` is what that day has spent. `context` is the context that day was busiest in, or `null` when no context has a release of its own that adds to it. |
 | `risk` | The `epsilon` in `budget.spent` and its `membership_risk`. See below. |
 | `threshold` | `--threshold`. Counts below it are released as `null` (`None` in the CSV). |
 | `counts` | The privatized counts, as in the CSV. |
